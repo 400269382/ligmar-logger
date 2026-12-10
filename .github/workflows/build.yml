@@ -125,12 +125,18 @@ jobs:
           import androidx.activity.ComponentActivity
           import androidx.activity.compose.setContent
           import androidx.compose.foundation.layout.*
+          import androidx.compose.foundation.lazy.LazyColumn
+          import androidx.compose.foundation.lazy.items
           import androidx.compose.material3.*
           import androidx.compose.runtime.*
           import androidx.compose.ui.Alignment
           import androidx.compose.ui.Modifier
           import androidx.compose.ui.platform.LocalContext
           import androidx.compose.ui.unit.dp
+          import kotlinx.coroutines.delay
+          import java.text.SimpleDateFormat
+          import java.util.Date
+          import java.util.Locale
 
           class MainActivity : ComponentActivity() {
               override fun onCreate(savedInstanceState: Bundle?) {
@@ -140,22 +146,50 @@ jobs:
               }
           }
 
+          private fun fmtRow(row: String, fmt: SimpleDateFormat): String {
+              val p = row.split(",")
+              if (p.size < 3) return row
+              val t = p[0].toLongOrNull() ?: return row
+              val from = p[1].toIntOrNull() ?: return row
+              val time = fmt.format(Date(t))
+              return when (p[2]) {
+                  "ok" -> "✅ +$from → +${minOf(12, from + 1)}    $time"
+                  "fail" -> "❌ +$from → +0    $time"
+                  else -> "➖ +0 → +0 (без изменений)    $time"
+              }
+          }
+
           @Composable
           fun Screen(sp: SharedPreferences) {
               val ctx = LocalContext.current
               var tick by remember { mutableStateOf(0) }
-              val refresh = tick // перерисовка после действий
+              // журнал обновляется сам раз в секунду
+              LaunchedEffect(Unit) { while (true) { delay(1000); tick++ } }
+              val refresh = tick
 
               val csv = sp.getString("csv", "") ?: ""
               val rows = csv.lines().filter { it.isNotBlank() }
               val level = sp.getInt("level", 0)
+              val rec = sp.getBoolean("rec", false)
+              val fmt = remember { SimpleDateFormat("dd.MM HH:mm:ss", Locale.getDefault()) }
 
               Column(
-                  Modifier.fillMaxSize().padding(24.dp),
-                  verticalArrangement = Arrangement.spacedBy(14.dp)
+                  Modifier.fillMaxSize().padding(20.dp),
+                  verticalArrangement = Arrangement.spacedBy(10.dp)
               ) {
                   Text("Журнал заточки", style = MaterialTheme.typography.headlineSmall)
-                  Text("Записей: ${rows.size}")
+                  Text(if (rec) "Запись: идёт 🔴" else "Запись: остановлена ⚪")
+
+                  Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                      Button(
+                          onClick = { sp.edit().putBoolean("rec", true).apply(); tick++ },
+                          enabled = !rec
+                      ) { Text("▶ Запуск") }
+                      Button(
+                          onClick = { sp.edit().putBoolean("rec", false).apply(); tick++ },
+                          enabled = rec
+                      ) { Text("⏹ Стоп") }
+                  }
 
                   Row(verticalAlignment = Alignment.CenterVertically) {
                       OutlinedButton(onClick = {
@@ -168,17 +202,23 @@ jobs:
                   }
                   Text("Если уровень не совпадает с игрой, поправьте его здесь.", style = MaterialTheme.typography.bodySmall)
 
-                  Button(onClick = { ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) {
-                      Text("Включить службу (Спец. возможности)")
+                  OutlinedButton(onClick = { ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) {
+                      Text("Служба в спец. возможностях")
                   }
-                  Button(onClick = {
-                      val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                      cm.setPrimaryClip(ClipData.newPlainText("log", csv))
-                  }) { Text("Копировать журнал") }
-                  OutlinedButton(onClick = { tick++ }) { Text("Обновить") }
-                  OutlinedButton(onClick = { sp.edit().remove("csv").apply(); tick++ }) { Text("Очистить журнал") }
+                  Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                      Button(onClick = {
+                          val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                          cm.setPrimaryClip(ClipData.newPlainText("log", csv))
+                      }) { Text("Копировать") }
+                      OutlinedButton(onClick = { sp.edit().remove("csv").apply(); tick++ }) { Text("Очистить") }
+                  }
 
-                  Text(rows.takeLast(5).joinToString("\n"), style = MaterialTheme.typography.bodySmall)
+                  Text("История (записей: ${rows.size})", style = MaterialTheme.typography.titleMedium)
+                  LazyColumn(Modifier.weight(1f)) {
+                      items(rows.reversed().take(300)) { row ->
+                          Text(fmtRow(row, fmt), modifier = Modifier.padding(vertical = 3.dp))
+                      }
+                  }
               }
           }
           EOF
@@ -195,19 +235,32 @@ jobs:
           import android.view.accessibility.AccessibilityEvent
 
           /**
-           * Каждые ~0,6 с делает снимок экрана. Экран результата заточки узнаёт по
-           * белой подсказке «Нажмите, чтобы закрыть» внизу, а исход по цвету заголовка:
-           * зелёный -> ok, красный -> fail, белый -> same. Игру не нажимает, только читает.
+           * Каждые ~0,6 с делает снимок экрана.
+           * 1) Видит экран результата заточки (тёмный экран + белая подсказка «Нажмите, чтобы закрыть»).
+           * 2) Когда экран закрыт и снова виден экран лаборатории, смотрит на самую новую плитку
+           *    в «Истории»: зелёная -> ok, красная -> fail, фиолетовая -> same. Это надёжнее,
+           *    чем цвет заголовка, который появляется с анимацией.
+           * Работает только когда в приложении нажато «Запуск» (флаг rec).
+           * Игру не нажимает, только читает.
            */
           class ResultService : AccessibilityService() {
+              private enum class Kind { LAB, RESULT, OTHER }
+
               private val handler = Handler(Looper.getMainLooper())
-              private var wasResult = false
-              private var pending: String? = null
-              private var recorded = false
-              private var seen = 0
+              private var awaiting = false
+              private var cand: String? = null
+              private var since = 0L
 
               private val poll = object : Runnable {
-                  override fun run() { capture(); handler.postDelayed(this, 600) }
+                  override fun run() {
+                      val sp = getSharedPreferences("log", MODE_PRIVATE)
+                      if (sp.getBoolean("rec", false)) {
+                          capture()
+                      } else {
+                          awaiting = false; cand = null
+                      }
+                      handler.postDelayed(this, 600)
+                  }
               }
 
               override fun onServiceConnected() { handler.post(poll) }
@@ -228,34 +281,45 @@ jobs:
               }
 
               private fun handle(b: Bitmap) {
-                  val res = classify(b)
-                  if (res != null) {
-                      if (!wasResult) {
-                          pending = res; recorded = false; seen = 1
-                      } else {
-                          // заголовок мог только появляться (белый), тогда берём цветной
-                          if (pending == "same" && res != "same") pending = res
-                          seen++
+                  val now = System.currentTimeMillis()
+                  when (kindOf(b)) {
+                      Kind.RESULT -> {
+                          val c = headline(b)
+                          if (!awaiting) {
+                              awaiting = true; cand = c; since = now
+                          } else if (c != null && (cand == null || cand == "same")) {
+                              cand = c
+                          }
                       }
-                      // пишем после двух подряд снимков экрана результата
-                      if (!recorded && seen >= 2) { pending?.let { save(it) }; recorded = true }
-                  } else {
-                      // экран закрыли раньше второго снимка: пишем то, что успели увидеть
-                      if (wasResult && !recorded) pending?.let { save(it) }
-                      pending = null; recorded = false; seen = 0
+                      Kind.LAB -> if (awaiting) {
+                          // плитка истории главнее заголовка
+                          val res = leftTile(b) ?: cand
+                          if (res != null) save(res)
+                          awaiting = false; cand = null
+                      }
+                      Kind.OTHER -> if (awaiting && now - since > 6000) {
+                          cand?.let { save(it) }
+                          awaiting = false; cand = null
+                      }
                   }
-                  wasResult = res != null
               }
 
-              private fun classify(b: Bitmap): String? {
+              private fun kindOf(b: Bitmap): Kind {
                   val w = b.width
                   val h = b.height
 
-                  // 1) На экране лаборатории слева внизу фиолетовая кнопка «Улучшить»
-                  val bp = b.getPixel((w * 0.25).toInt(), (h * 0.82).toInt())
-                  if (Color.blue(bp) - Color.green(bp) > 50) return null
+                  // Игра тёмная: светлые экраны (в том числе само приложение) отсекаем
+                  val pts = arrayOf(0.08 to 0.30, 0.92 to 0.30, 0.08 to 0.75, 0.92 to 0.75)
+                  for ((fx, fy) in pts) {
+                      val c = b.getPixel((w * fx).toInt(), (h * fy).toInt())
+                      if (Color.red(c) + Color.green(c) + Color.blue(c) > 300) return Kind.OTHER
+                  }
 
-                  // 2) На экране результата внизу белая подсказка «Нажмите, чтобы закрыть»
+                  // Лаборатория: слева внизу фиолетовая кнопка «Улучшить»
+                  val bp = b.getPixel((w * 0.25).toInt(), (h * 0.82).toInt())
+                  if (Color.blue(bp) - Color.green(bp) > 50) return Kind.LAB
+
+                  // Результат: внизу белая подсказка «Нажмите, чтобы закрыть»
                   var hint = 0
                   for (y in (h * 0.865).toInt()..(h * 0.90).toInt() step 3) {
                       for (x in (w * 0.28).toInt()..(w * 0.72).toInt() step 3) {
@@ -263,9 +327,13 @@ jobs:
                           if (Color.red(c) > 200 && Color.green(c) > 200 && Color.blue(c) > 200) hint++
                       }
                   }
-                  if (hint < 100) return null
+                  return if (hint >= 100) Kind.RESULT else Kind.OTHER
+              }
 
-                  // 3) Цвет заголовка («Улучшение!» / «Неудача» / «Без изменений»)
+              /** Цвет заголовка результата: запасной вариант, если плитку прочитать не удалось. */
+              private fun headline(b: Bitmap): String? {
+                  val w = b.width
+                  val h = b.height
                   var green = 0
                   var red = 0
                   var white = 0
@@ -286,6 +354,32 @@ jobs:
                       red > 120 && red >= green -> "fail"
                       green > 120 -> "ok"
                       white > 150 -> "same"
+                      else -> null
+                  }
+              }
+
+              /** Фон самой новой (левой) плитки в «Истории»: зелёный/красный/фиолетовый. */
+              private fun leftTile(b: Bitmap): String? {
+                  val w = b.width
+                  val h = b.height
+                  var r = 0L
+                  var g = 0L
+                  var bl = 0L
+                  var n = 0
+                  for (y in (h * 0.582).toInt()..(h * 0.629).toInt() step 2) {
+                      for (x in (w * 0.0649).toInt()..(w * 0.0769).toInt() step 2) {
+                          val c = b.getPixel(x, y)
+                          r += Color.red(c); g += Color.green(c); bl += Color.blue(c); n++
+                      }
+                  }
+                  if (n == 0) return null
+                  val rr = r / n
+                  val gg = g / n
+                  val bb = bl / n
+                  return when {
+                      gg > 35 -> "ok"
+                      rr > bb && rr > 60 -> "fail"
+                      bb > 70 && bb > rr + 30 -> "same"
                       else -> null
                   }
               }
