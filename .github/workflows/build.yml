@@ -48,8 +48,8 @@ jobs:
                   applicationId = "com.example.ligmarenchant"
                   minSdk = 30
                   targetSdk = 34
-                  versionCode = 1
-                  versionName = "1.0"
+                  versionCode = 2
+                  versionName = "1.1"
               }
               buildFeatures { compose = true }
               composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }
@@ -147,7 +147,7 @@ jobs:
           }
 
           private fun fmtRow(row: String, fmt: SimpleDateFormat): String {
-              val p = row.split(",")
+              val p = row.trim().split(",")
               if (p.size < 3) return row
               val t = p[0].toLongOrNull() ?: return row
               val from = p[1].toIntOrNull() ?: return row
@@ -178,7 +178,7 @@ jobs:
                   Modifier.fillMaxSize().padding(20.dp),
                   verticalArrangement = Arrangement.spacedBy(10.dp)
               ) {
-                  Text("Журнал заточки", style = MaterialTheme.typography.headlineSmall)
+                  Text("Журнал заточки v1.1", style = MaterialTheme.typography.headlineSmall)
                   Text(if (rec) "Запись: идёт 🔴" else "Запись: остановлена ⚪")
 
                   Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
