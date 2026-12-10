@@ -155,7 +155,7 @@ jobs:
               return when (p[2]) {
                   "ok" -> "✅ +$from → +${minOf(12, from + 1)}    $time"
                   "fail" -> "❌ +$from → +0    $time"
-                  "gap" -> "⚠️ Пропущено 4 и более попыток    $time"
+                  "gap" -> "⚠️ История не сошлась (возможен пропуск)    $time"
                   else -> "➖ +0 → +0 (без изменений)    $time"
               }
           }
@@ -253,6 +253,7 @@ jobs:
               private var since = 0L
               private var prev: List<String?>? = null
               private var bad = 0
+              private var lastRaw: List<String?>? = null
 
               private val poll = object : Runnable {
                   override fun run() {
@@ -260,7 +261,7 @@ jobs:
                       if (sp.getBoolean("rec", false)) {
                           capture()
                       } else {
-                          awaiting = false; cand = null; prev = null; bad = 0
+                          awaiting = false; cand = null; prev = null; bad = 0; lastRaw = null
                       }
                       handler.postDelayed(this, 600)
                   }
@@ -287,6 +288,7 @@ jobs:
                   val now = System.currentTimeMillis()
                   when (kindOf(b)) {
                       Kind.RESULT -> {
+                          lastRaw = null
                           val c = headline(b)
                           if (!awaiting) {
                               awaiting = true; cand = c; since = now
@@ -296,6 +298,8 @@ jobs:
                       }
                       Kind.LAB -> {
                           val cur = tiles(b)
+                          // новая плитка въезжает с анимацией: ждём два одинаковых снимка подряд
+                          if (cur != lastRaw) { lastRaw = cur; return }
                           val p = prev
                           if (p == null) {
                               // первый снимок после «Запуска»: запоминаем историю
@@ -304,9 +308,9 @@ jobs:
                           } else {
                               val k = shiftOf(p, cur)
                               if (k < 0) {
-                                  // история не сопоставилась (пропущено 4 и более попыток): подтверждаем вторым снимком
+                                  // история не сопоставилась: пропущено 4 и более попыток или сбой чтения
                                   bad++
-                                  if (bad >= 2) { saveGap(); bad = 0; prev = cur }
+                                  if (bad >= 1) { saveGap(); bad = 0; prev = cur }
                               } else {
                                   bad = 0
                                   if (k > 0) {
@@ -321,9 +325,12 @@ jobs:
                           }
                           awaiting = false; cand = null
                       }
-                      Kind.OTHER -> if (awaiting && now - since > 6000) {
-                          cand?.let { save(it) }
-                          awaiting = false; cand = null
+                      Kind.OTHER -> {
+                          lastRaw = null
+                          if (awaiting && now - since > 6000) {
+                              cand?.let { save(it) }
+                              awaiting = false; cand = null
+                          }
                       }
                   }
               }
