@@ -155,6 +155,7 @@ jobs:
               return when (p[2]) {
                   "ok" -> "✅ +$from → +${minOf(12, from + 1)}    $time"
                   "fail" -> "❌ +$from → +0    $time"
+                  "gap" -> "⚠️ Пропущено 4 и более попыток    $time"
                   else -> "➖ +0 → +0 (без изменений)    $time"
               }
           }
@@ -237,9 +238,9 @@ jobs:
           /**
            * Каждые ~0,6 с делает снимок экрана.
            * 1) Видит экран результата заточки (тёмный экран + белая подсказка «Нажмите, чтобы закрыть»).
-           * 2) Когда экран закрыт и снова виден экран лаборатории, смотрит на самую новую плитку
-           *    в «Истории»: зелёная -> ok, красная -> fail, фиолетовая -> same. Это надёжнее,
-           *    чем цвет заголовка, который появляется с анимацией.
+           * 2) На экране лаборатории читает плитки «Истории» (зелёная -> ok, красная -> fail,
+           *    фиолетовая -> same) и записывает каждую новую плитку. Так не теряются попытки,
+           *    у которых экран результата успели закрыть до снимка.
            * Работает только когда в приложении нажато «Запуск» (флаг rec).
            * Игру не нажимает, только читает.
            */
@@ -250,6 +251,8 @@ jobs:
               private var awaiting = false
               private var cand: String? = null
               private var since = 0L
+              private var prev: List<String?>? = null
+              private var bad = 0
 
               private val poll = object : Runnable {
                   override fun run() {
@@ -257,7 +260,7 @@ jobs:
                       if (sp.getBoolean("rec", false)) {
                           capture()
                       } else {
-                          awaiting = false; cand = null
+                          awaiting = false; cand = null; prev = null; bad = 0
                       }
                       handler.postDelayed(this, 600)
                   }
@@ -291,10 +294,31 @@ jobs:
                               cand = c
                           }
                       }
-                      Kind.LAB -> if (awaiting) {
-                          // плитка истории главнее заголовка
-                          val res = leftTile(b) ?: cand
-                          if (res != null) save(res)
+                      Kind.LAB -> {
+                          val cur = tiles(b)
+                          val p = prev
+                          if (p == null) {
+                              // первый снимок после «Запуска»: запоминаем историю
+                              if (awaiting) (cur[0] ?: cand)?.let { save(it) }
+                              prev = cur
+                          } else {
+                              val k = shiftOf(p, cur)
+                              if (k < 0) {
+                                  // история не сопоставилась (пропущено 4 и более попыток): подтверждаем вторым снимком
+                                  bad++
+                                  if (bad >= 2) { saveGap(); bad = 0; prev = cur }
+                              } else {
+                                  bad = 0
+                                  if (k > 0) {
+                                      // k новых плиток слева: записываем от старой к новой
+                                      for (i in k - 1 downTo 0) cur[i]?.let { save(it) }
+                                  } else if (awaiting) {
+                                      // экран результата был, а картинка истории не сдвинулась (одинаковые цвета)
+                                      (cur[0] ?: cand)?.let { save(it) }
+                                  }
+                                  prev = cur
+                              }
+                          }
                           awaiting = false; cand = null
                       }
                       Kind.OTHER -> if (awaiting && now - since > 6000) {
@@ -358,16 +382,21 @@ jobs:
                   }
               }
 
-              /** Фон самой новой (левой) плитки в «Истории»: зелёный/красный/фиолетовый. */
-              private fun leftTile(b: Bitmap): String? {
+              /** Пять видимых плиток «Истории», слева самая новая: ok / fail / same / null. */
+              private fun tiles(b: Bitmap): List<String?> = (0 until 5).map { tileAt(b, it) }
+
+              /** Фон плитки по узкой полоске слева: зелёный = ok, красный = fail, фиолетовый = same. */
+              private fun tileAt(b: Bitmap, idx: Int): String? {
                   val w = b.width
                   val h = b.height
+                  val x0 = (w * (0.0649 + 0.18275 * idx)).toInt()
+                  val x1 = (w * (0.0769 + 0.18275 * idx)).toInt()
                   var r = 0L
                   var g = 0L
                   var bl = 0L
                   var n = 0
                   for (y in (h * 0.582).toInt()..(h * 0.629).toInt() step 2) {
-                      for (x in (w * 0.0649).toInt()..(w * 0.0769).toInt() step 2) {
+                      for (x in x0..minOf(x1, w - 1) step 2) {
                           val c = b.getPixel(x, y)
                           r += Color.red(c); g += Color.green(c); bl += Color.blue(c); n++
                       }
@@ -384,6 +413,20 @@ jobs:
                   }
               }
 
+              /** На сколько плиток сдвинулась история (0 = без изменений, -1 = не удалось сопоставить). */
+              private fun shiftOf(p: List<String?>, c: List<String?>): Int {
+                  for (k in 0..3) {
+                      var match = true
+                      for (i in k until 5) {
+                          val a = c[i]
+                          val o = p[i - k]
+                          if (a != null && o != null && a != o) { match = false; break }
+                      }
+                      if (match) return k
+                  }
+                  return -1
+              }
+
               private fun save(res: String) {
                   val sp = getSharedPreferences("log", MODE_PRIVATE)
                   val from = sp.getInt("level", 0)
@@ -392,6 +435,15 @@ jobs:
                   sp.edit()
                       .putString("csv", (sp.getString("csv", "") ?: "") + line + "\n")
                       .putInt("level", next)
+                      .apply()
+              }
+
+              /** Метка «пропущено N попыток»: уровень не меняется, в страницу не импортируется. */
+              private fun saveGap() {
+                  val sp = getSharedPreferences("log", MODE_PRIVATE)
+                  val line = "${System.currentTimeMillis()},${sp.getInt("level", 0)},gap"
+                  sp.edit()
+                      .putString("csv", (sp.getString("csv", "") ?: "") + line + "\n")
                       .apply()
               }
           }
