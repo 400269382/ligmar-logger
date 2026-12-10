@@ -252,7 +252,6 @@ jobs:
               private var cand: String? = null
               private var since = 0L
               private var prev: List<String?>? = null
-              private var bad = 0
               private var lastRaw: List<String?>? = null
 
               private val poll = object : Runnable {
@@ -261,7 +260,7 @@ jobs:
                       if (sp.getBoolean("rec", false)) {
                           capture()
                       } else {
-                          awaiting = false; cand = null; prev = null; bad = 0; lastRaw = null
+                          awaiting = false; cand = null; prev = null; lastRaw = null
                       }
                       handler.postDelayed(this, 600)
                   }
@@ -308,11 +307,11 @@ jobs:
                           } else {
                               val k = shiftOf(p, cur)
                               if (k < 0) {
-                                  // история не сопоставилась: пропущено 4 и более попыток или сбой чтения
-                                  bad++
-                                  if (bad >= 1) { saveGap(); bad = 0; prev = cur }
+                                  // история не сопоставилась. Метку ставим только если перед этим был экран
+                                  // результата (попытки точно были). Иначе это помеха (окно, жест): просто сверяемся заново.
+                                  if (awaiting) saveGap()
+                                  prev = cur
                               } else {
-                                  bad = 0
                                   if (k > 0) {
                                       // k новых плиток слева: записываем от старой к новой
                                       for (i in k - 1 downTo 0) cur[i]?.let { save(it) }
