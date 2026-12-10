@@ -156,7 +156,7 @@ jobs:
                   "ok" -> "✅ +$from → +${minOf(12, from + 1)}    $time"
                   "fail" -> "❌ +$from → +0    $time"
                   "gap" -> "⚠️ История не сошлась (возможен пропуск)    $time"
-                  else -> "➖ +0 → +0 (без изменений)    $time"
+                  else -> "➖ +$from → +0 (без изменений)    $time"
               }
           }
 
@@ -253,6 +253,8 @@ jobs:
               private var since = 0L
               private var prev: List<String?>? = null
               private var lastRaw: List<String?>? = null
+              private var lastOther = 0L
+              private var bad: List<String?>? = null
 
               private val poll = object : Runnable {
                   override fun run() {
@@ -260,7 +262,7 @@ jobs:
                       if (sp.getBoolean("rec", false)) {
                           capture()
                       } else {
-                          awaiting = false; cand = null; prev = null; lastRaw = null
+                          awaiting = false; cand = null; prev = null; lastRaw = null; bad = null
                       }
                       handler.postDelayed(this, 600)
                   }
@@ -307,9 +309,13 @@ jobs:
                           } else {
                               val k = shiftOf(p, cur)
                               if (k < 0) {
-                                  // история не сопоставилась. Метку ставим только если перед этим был экран
-                                  // результата (попытки точно были). Иначе это помеха (окно, жест): просто сверяемся заново.
-                                  if (awaiting) saveGap()
+                                  if (awaiting) {
+                                      // сразу после чужого экрана это, скорее всего, анимация перехода между приложениями
+                                      if (now - lastOther < 2500) return
+                                      // расхождение должно подтвердиться вторым стабильным снимком
+                                      if (bad != cur) { bad = cur; return }
+                                      saveGap()
+                                  }
                                   prev = cur
                               } else {
                                   if (k > 0) {
@@ -322,10 +328,12 @@ jobs:
                                   prev = cur
                               }
                           }
+                          bad = null
                           awaiting = false; cand = null
                       }
                       Kind.OTHER -> {
                           lastRaw = null
+                          lastOther = now
                           if (awaiting && now - since > 6000) {
                               cand?.let { save(it) }
                               awaiting = false; cand = null
