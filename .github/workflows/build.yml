@@ -48,8 +48,8 @@ jobs:
                   applicationId = "com.example.ligmarenchant"
                   minSdk = 30
                   targetSdk = 34
-                  versionCode = 2
-                  versionName = "1.1"
+                  versionCode = 3
+                  versionName = "1.2"
               }
               buildFeatures { compose = true }
               composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }
@@ -156,7 +156,8 @@ jobs:
                   "ok" -> "✅ +$from → +${minOf(12, from + 1)}    $time"
                   "fail" -> "❌ +$from → +0    $time"
                   "gap" -> "⚠️ История не сошлась (возможен пропуск)    $time"
-                  else -> "➖ +$from → +0 (без изменений)    $time"
+                  else -> if (from > 0) "❌ +$from → +0    $time"
+                          else "➖ +0 → +0 (без изменений)    $time"
               }
           }
 
@@ -178,7 +179,7 @@ jobs:
                   Modifier.fillMaxSize().padding(20.dp),
                   verticalArrangement = Arrangement.spacedBy(10.dp)
               ) {
-                  Text("Журнал заточки v1.1", style = MaterialTheme.typography.headlineSmall)
+                  Text("Журнал заточки v1.2", style = MaterialTheme.typography.headlineSmall)
                   Text(if (rec) "Запись: идёт 🔴" else "Запись: остановлена ⚪")
 
                   Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -241,6 +242,7 @@ jobs:
            * 2) На экране лаборатории читает плитки «Истории» (зелёная -> ok, красная -> fail,
            *    фиолетовая -> same) и записывает каждую новую плитку. Так не теряются попытки,
            *    у которых экран результата успели закрыть до снимка.
+           * Фиолетовый результат на уровне выше +0 сбрасывает предмет, поэтому пишется как fail.
            * Работает только когда в приложении нажато «Запуск» (флаг rec).
            * Игру не нажимает, только читает.
            */
@@ -441,9 +443,11 @@ jobs:
                   return -1
               }
 
-              private fun save(res: String) {
+              private fun save(res0: String) {
                   val sp = getSharedPreferences("log", MODE_PRIVATE)
                   val from = sp.getInt("level", 0)
+                  // фиолетовый результат на уровне выше +0 тоже сбрасывает предмет, то есть это неудача
+                  val res = if (res0 == "same" && from > 0) "fail" else res0
                   val line = "${System.currentTimeMillis()},$from,$res"
                   val next = if (res == "ok") minOf(12, from + 1) else 0
                   sp.edit()
