@@ -1,0 +1,283 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Create project files
+        run: |
+          mkdir -p .
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "LigmarLogger"
+          include(":app")
+          EOF
+          mkdir -p .
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+          mkdir -p .
+          cat > gradle.properties <<'EOF'
+          android.useAndroidX=true
+          org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8
+          EOF
+          mkdir -p app
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.example.ligmarenchant"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.example.ligmarenchant"
+                  minSdk = 30
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              buildFeatures { compose = true }
+              composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          dependencies {
+              implementation(platform("androidx.compose:compose-bom:2024.06.00"))
+              implementation("androidx.compose.material3:material3")
+              implementation("androidx.compose.ui:ui")
+              implementation("androidx.activity:activity-compose:1.9.0")
+              implementation("androidx.core:core-ktx:1.13.1")
+          }
+          EOF
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application
+                  android:label="Журнал заточки"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <service
+                      android:name=".ResultService"
+                      android:exported="true"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService" />
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.accessibilityservice"
+                          android:resource="@xml/accessibility_config" />
+                  </service>
+              </application>
+          </manifest>
+          EOF
+          mkdir -p app/src/main/res/values
+          cat > app/src/main/res/values/strings.xml <<'EOF'
+          <resources>
+              <string name="service_desc">Читает результат заточки на экране и записывает его в журнал</string>
+          </resources>
+          EOF
+          mkdir -p app/src/main/res/xml
+          cat > app/src/main/res/xml/accessibility_config.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <!-- Положить в app/src/main/res/xml/accessibility_config.xml -->
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:canTakeScreenshot="true"
+              android:description="@string/service_desc"
+              android:notificationTimeout="100" />
+          EOF
+          mkdir -p app/src/main/java/com/example/ligmarenchant
+          cat > app/src/main/java/com/example/ligmarenchant/MainActivity.kt <<'EOF'
+          package com.example.ligmarenchant
+
+          import android.content.ClipData
+          import android.content.ClipboardManager
+          import android.content.Context
+          import android.content.Intent
+          import android.content.SharedPreferences
+          import android.os.Bundle
+          import android.provider.Settings
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.setContent
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.material3.*
+          import androidx.compose.runtime.*
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.platform.LocalContext
+          import androidx.compose.ui.unit.dp
+
+          class MainActivity : ComponentActivity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val sp = getSharedPreferences("log", MODE_PRIVATE)
+                  setContent { MaterialTheme { Screen(sp) } }
+              }
+          }
+
+          @Composable
+          fun Screen(sp: SharedPreferences) {
+              val ctx = LocalContext.current
+              var tick by remember { mutableStateOf(0) }
+              val refresh = tick // перерисовка после действий
+
+              val csv = sp.getString("csv", "") ?: ""
+              val rows = csv.lines().filter { it.isNotBlank() }
+              val level = sp.getInt("level", 0)
+
+              Column(
+                  Modifier.fillMaxSize().padding(24.dp),
+                  verticalArrangement = Arrangement.spacedBy(14.dp)
+              ) {
+                  Text("Журнал заточки", style = MaterialTheme.typography.headlineSmall)
+                  Text("Записей: ${rows.size}")
+
+                  Row(verticalAlignment = Alignment.CenterVertically) {
+                      OutlinedButton(onClick = {
+                          sp.edit().putInt("level", maxOf(0, level - 1)).apply(); tick++
+                      }) { Text("−") }
+                      Text("  Предмет сейчас: +$level  ")
+                      OutlinedButton(onClick = {
+                          sp.edit().putInt("level", minOf(12, level + 1)).apply(); tick++
+                      }) { Text("+") }
+                  }
+                  Text("Если уровень не совпадает с игрой, поправьте его здесь.", style = MaterialTheme.typography.bodySmall)
+
+                  Button(onClick = { ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) {
+                      Text("Включить службу (Спец. возможности)")
+                  }
+                  Button(onClick = {
+                      val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                      cm.setPrimaryClip(ClipData.newPlainText("log", csv))
+                  }) { Text("Копировать журнал") }
+                  OutlinedButton(onClick = { tick++ }) { Text("Обновить") }
+                  OutlinedButton(onClick = { sp.edit().remove("csv").apply(); tick++ }) { Text("Очистить журнал") }
+
+                  Text(rows.takeLast(5).joinToString("\n"), style = MaterialTheme.typography.bodySmall)
+              }
+          }
+          EOF
+          mkdir -p app/src/main/java/com/example/ligmarenchant
+          cat > app/src/main/java/com/example/ligmarenchant/ResultService.kt <<'EOF'
+          package com.example.ligmarenchant
+
+          import android.accessibilityservice.AccessibilityService
+          import android.graphics.Bitmap
+          import android.graphics.Color
+          import android.os.Handler
+          import android.os.Looper
+          import android.view.Display
+          import android.view.accessibility.AccessibilityEvent
+
+          /**
+           * Каждые ~1,2 с делает снимок экрана и ищет экран результата заточки:
+           * зелёный заголовок «Улучшение!» -> ok, красный «Неудача» -> fail,
+           * белый «Без изменений» -> same. Игру не нажимает, только читает.
+           */
+          class ResultService : AccessibilityService() {
+              private val handler = Handler(Looper.getMainLooper())
+              private var wasResult = false
+
+              private val poll = object : Runnable {
+                  override fun run() { capture(); handler.postDelayed(this, 1200) }
+              }
+
+              override fun onServiceConnected() { handler.post(poll) }
+              override fun onAccessibilityEvent(e: AccessibilityEvent?) {}
+              override fun onInterrupt() {}
+              override fun onDestroy() { handler.removeCallbacks(poll); super.onDestroy() }
+
+              private fun capture() {
+                  takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
+                      override fun onSuccess(r: ScreenshotResult) {
+                          val hw = Bitmap.wrapHardwareBuffer(r.hardwareBuffer, r.colorSpace)
+                          val bmp = hw?.copy(Bitmap.Config.ARGB_8888, false)
+                          r.hardwareBuffer.close()
+                          if (bmp != null) handle(bmp)
+                      }
+                      override fun onFailure(errorCode: Int) {}
+                  })
+              }
+
+              private fun handle(b: Bitmap) {
+                  val w = b.width
+                  val h = b.height
+
+                  // Фиолетовая кнопка «Улучшить» видна -> это экран лаборатории, а не результат
+                  val p = b.getPixel(w / 2, (h * 0.815).toInt())
+                  val lab = Color.blue(p) > 150 && Color.red(p) > 80 && Color.green(p) < 80
+
+                  var green = 0
+                  var red = 0
+                  var white = 0
+                  if (!lab) {
+                      // Зона заголовка результата (примерно 54–59,5% высоты, 30–70% ширины)
+                      for (y in (h * 0.54).toInt()..(h * 0.595).toInt() step 3) {
+                          for (x in (w * 0.30).toInt()..(w * 0.70).toInt() step 3) {
+                              val c = b.getPixel(x, y)
+                              val r = Color.red(c)
+                              val g = Color.green(c)
+                              val bl = Color.blue(c)
+                              when {
+                                  g > 170 && r < 130 && bl < 150 -> green++
+                                  r > 200 && g < 110 && bl < 110 -> red++
+                                  r > 225 && g > 225 && bl > 225 -> white++
+                              }
+                          }
+                      }
+                  }
+
+                  val res = when {
+                      green > 150 -> "ok"
+                      red > 150 -> "fail"
+                      white > 150 -> "same"
+                      else -> null
+                  }
+                  // Пишем только при появлении экрана результата, а не пока он висит
+                  if (res != null && !wasResult) save(res)
+                  wasResult = res != null
+              }
+
+              private fun save(res: String) {
+                  val sp = getSharedPreferences("log", MODE_PRIVATE)
+                  val from = sp.getInt("level", 0)
+                  val line = "${System.currentTimeMillis()},$from,$res"
+                  val next = if (res == "ok") minOf(12, from + 1) else 0
+                  sp.edit()
+                      .putString("csv", (sp.getString("csv", "") ?: "") + line + "\n")
+                      .putInt("level", next)
+                      .apply()
+              }
+          }
+          EOF
+      - name: Build debug APK
+        run: gradle assembleDebug --no-daemon --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ligmar-logger-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
