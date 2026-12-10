@@ -195,16 +195,19 @@ jobs:
           import android.view.accessibility.AccessibilityEvent
 
           /**
-           * Каждые ~1,2 с делает снимок экрана и ищет экран результата заточки:
-           * зелёный заголовок «Улучшение!» -> ok, красный «Неудача» -> fail,
-           * белый «Без изменений» -> same. Игру не нажимает, только читает.
+           * Каждые ~0,6 с делает снимок экрана. Экран результата заточки узнаёт по
+           * белой подсказке «Нажмите, чтобы закрыть» внизу, а исход по цвету заголовка:
+           * зелёный -> ok, красный -> fail, белый -> same. Игру не нажимает, только читает.
            */
           class ResultService : AccessibilityService() {
               private val handler = Handler(Looper.getMainLooper())
               private var wasResult = false
+              private var pending: String? = null
+              private var recorded = false
+              private var seen = 0
 
               private val poll = object : Runnable {
-                  override fun run() { capture(); handler.postDelayed(this, 1200) }
+                  override fun run() { capture(); handler.postDelayed(this, 600) }
               }
 
               override fun onServiceConnected() { handler.post(poll) }
@@ -225,42 +228,66 @@ jobs:
               }
 
               private fun handle(b: Bitmap) {
+                  val res = classify(b)
+                  if (res != null) {
+                      if (!wasResult) {
+                          pending = res; recorded = false; seen = 1
+                      } else {
+                          // заголовок мог только появляться (белый), тогда берём цветной
+                          if (pending == "same" && res != "same") pending = res
+                          seen++
+                      }
+                      // пишем после двух подряд снимков экрана результата
+                      if (!recorded && seen >= 2) { pending?.let { save(it) }; recorded = true }
+                  } else {
+                      // экран закрыли раньше второго снимка: пишем то, что успели увидеть
+                      if (wasResult && !recorded) pending?.let { save(it) }
+                      pending = null; recorded = false; seen = 0
+                  }
+                  wasResult = res != null
+              }
+
+              private fun classify(b: Bitmap): String? {
                   val w = b.width
                   val h = b.height
 
-                  // Фиолетовая кнопка «Улучшить» видна -> это экран лаборатории, а не результат
-                  val p = b.getPixel(w / 2, (h * 0.815).toInt())
-                  val lab = Color.blue(p) > 150 && Color.red(p) > 80 && Color.green(p) < 80
+                  // 1) На экране лаборатории слева внизу фиолетовая кнопка «Улучшить»
+                  val bp = b.getPixel((w * 0.25).toInt(), (h * 0.82).toInt())
+                  if (Color.blue(bp) - Color.green(bp) > 50) return null
 
+                  // 2) На экране результата внизу белая подсказка «Нажмите, чтобы закрыть»
+                  var hint = 0
+                  for (y in (h * 0.865).toInt()..(h * 0.90).toInt() step 3) {
+                      for (x in (w * 0.28).toInt()..(w * 0.72).toInt() step 3) {
+                          val c = b.getPixel(x, y)
+                          if (Color.red(c) > 200 && Color.green(c) > 200 && Color.blue(c) > 200) hint++
+                      }
+                  }
+                  if (hint < 100) return null
+
+                  // 3) Цвет заголовка («Улучшение!» / «Неудача» / «Без изменений»)
                   var green = 0
                   var red = 0
                   var white = 0
-                  if (!lab) {
-                      // Зона заголовка результата (примерно 54–59,5% высоты, 30–70% ширины)
-                      for (y in (h * 0.54).toInt()..(h * 0.595).toInt() step 3) {
-                          for (x in (w * 0.30).toInt()..(w * 0.70).toInt() step 3) {
-                              val c = b.getPixel(x, y)
-                              val r = Color.red(c)
-                              val g = Color.green(c)
-                              val bl = Color.blue(c)
-                              when {
-                                  g > 170 && r < 130 && bl < 150 -> green++
-                                  r > 200 && g < 110 && bl < 110 -> red++
-                                  r > 225 && g > 225 && bl > 225 -> white++
-                              }
+                  for (y in (h * 0.556).toInt()..(h * 0.595).toInt() step 3) {
+                      for (x in (w * 0.30).toInt()..(w * 0.70).toInt() step 3) {
+                          val c = b.getPixel(x, y)
+                          val r = Color.red(c)
+                          val g = Color.green(c)
+                          val bl = Color.blue(c)
+                          when {
+                              g > 140 && g > r + 50 && g > bl + 30 -> green++
+                              r > 170 && r > g + 70 && r > bl + 70 -> red++
+                              r > 215 && g > 215 && bl > 215 -> white++
                           }
                       }
                   }
-
-                  val res = when {
-                      green > 150 -> "ok"
-                      red > 150 -> "fail"
+                  return when {
+                      red > 120 && red >= green -> "fail"
+                      green > 120 -> "ok"
                       white > 150 -> "same"
                       else -> null
                   }
-                  // Пишем только при появлении экрана результата, а не пока он висит
-                  if (res != null && !wasResult) save(res)
-                  wasResult = res != null
               }
 
               private fun save(res: String) {
